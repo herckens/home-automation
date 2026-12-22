@@ -8,9 +8,9 @@
 #        kubectl exec deploy/hermes -- hermes plugins install homeassistant
 #        kubectl rollout restart deploy/hermes
 #
-# Model provider/base_url/default are (re)applied to config.yaml from values.yaml on
-# every start by the init container; everything else in config.yaml is owned by Hermes.
-# Dashboard (also used by Hermes Desktop -> Settings -> Gateways -> Remote gateway):
+# The init container sets the model and web app listener on each pod start.
+# Hermes owns the remaining config.yaml settings.
+# Gateway web app (also used by Hermes Desktop -> Settings -> Gateways -> Remote gateway):
 #   http://<EG-IP>:30013, username/password from the hermes Secret.
 apiVersion: v1
 kind: Secret
@@ -47,7 +47,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       initContainers:
-      - name: configure-model
+      - name: configure-hermes
         image: nousresearch/hermes-agent:{{ .Values.hermes.image.tag }}
         args:
         - sh
@@ -55,7 +55,10 @@ spec:
         - >-
           hermes config set model.provider custom &&
           hermes config set model.base_url "$MODEL_BASE_URL" &&
-          hermes config set model.default "$MODEL_NAME"
+          hermes config set model.default "$MODEL_NAME" &&
+          hermes config set webapp.host 0.0.0.0 &&
+          hermes config set webapp.port 9119 &&
+          hermes config set webapp.enabled true
         env:
         - name: MODEL_BASE_URL
           value: {{ .Values.hermes.baseUrl | quote }}
@@ -101,10 +104,7 @@ spec:
             secretKeyRef:
               name: hermes
               key: hassToken
-        - name: HERMES_DASHBOARD
-          value: "1"
-        - name: HERMES_DASHBOARD_HOST
-          value: 0.0.0.0
+        # The gateway reads web app credentials directly from the Secret-backed environment.
         - name: HERMES_DASHBOARD_BASIC_AUTH_USERNAME
           valueFrom:
             secretKeyRef:
