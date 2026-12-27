@@ -155,7 +155,7 @@
 +            }
 +
              debugf("ifaddrmsg family=%d, prefixlen=%d, flags=0x%x, scope=%d, index=%d",
-@@ -1882,8 +1897,8 @@
+@@ -1882,8 +1900,8 @@
 -    // Currently we rebuild the entire interface list whenever any interface change is
 -    // detected. If this ever proves to be a performance issue in a multi-homed
 -    // configuration, more care should be paid to changedInterfaces.
@@ -168,6 +168,23 @@
  }
  
  // Register with either a Routing Socket or RtNetLink to listen for interface changes.
+@@ -1936,13 +1954,5 @@
+-    // Tell mDNS core the names of this machine.
+-
+-    // Set up the nice label
+-    m->nicelabel.c[0] = 0;
+-    GetUserSpecifiedFriendlyComputerName(&m->nicelabel);
+-    if (m->nicelabel.c[0] == 0) MakeDomainLabelFromLiteralString(&m->nicelabel, "Computer");
+-
+-    // Set up the RFC 1034-compliant label
+-    m->hostlabel.c[0] = 0;
+-    GetUserSpecifiedRFC1034ComputerName(&m->hostlabel);
+-    if (m->hostlabel.c[0] == 0) MakeDomainLabelFromLiteralString(&m->hostlabel, "Computer");
++    // Do not compete with other mDNS daemons for the Pi's hostname.
++    MakeDomainLabelFromLiteralString(&m->nicelabel, "Pi Sleep Proxy");
++    MakeDomainLabelFromLiteralString(&m->hostlabel, "mac-sleep-proxy");
+ 
+     mDNS_SetFQDN(m);
 --- a/mDNSCore/mDNS.c
 +++ b/mDNSCore/mDNS.c
 @@ -26,3 +26,4 @@
