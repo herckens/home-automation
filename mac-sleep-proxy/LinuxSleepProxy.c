@@ -199,19 +199,16 @@ mStatus LinuxSleepProxyStart(mDNS *m)
     mStatus result = mDNSPosixAddFDToEventLoop(proxyPacketFD, LinuxSleepProxyReadPacket, m);
     if (result != mStatus_NoError) return result;
 
-    struct sockaddr_in local = { .sin_family = AF_INET, .sin_addr.s_addr = addr.NotAnInteger };
+    // Keep cached Bonjour SRV records usable across pod restarts.
+    struct sockaddr_in local = {
+        .sin_family = AF_INET, .sin_port = htons(62453), .sin_addr.s_addr = addr.NotAnInteger,
+    };
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
     if (fd < 0 || SetupIPv4Socket(fd) ||
         setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, intf->intfName, strlen(intf->intfName) + 1) < 0 ||
         bind(fd, (struct sockaddr *)&local, sizeof(local)) < 0)
     {
         LogMsg("Binding Sleep Proxy registration socket on %s: %s", intf->intfName, strerror(errno));
-        return mStatus_UnknownErr;
-    }
-    socklen_t len = sizeof(local);
-    if (getsockname(fd, (struct sockaddr *)&local, &len) < 0)
-    {
-        LogMsg("Getting registration port: %s", strerror(errno));
         return mStatus_UnknownErr;
     }
     mDNSIPPort port = { .NotAnInteger = local.sin_port };

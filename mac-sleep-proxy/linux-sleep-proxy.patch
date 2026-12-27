@@ -181,7 +181,7 @@
 -    GetUserSpecifiedRFC1034ComputerName(&m->hostlabel);
 -    if (m->hostlabel.c[0] == 0) MakeDomainLabelFromLiteralString(&m->hostlabel, "Computer");
 +    // Do not compete with other mDNS daemons for the Pi's hostname.
-+    MakeDomainLabelFromLiteralString(&m->nicelabel, "Pi Sleep Proxy");
++    MakeDomainLabelFromLiteralString(&m->nicelabel, "Pi Wi-Fi Sleep Proxy");
 +    MakeDomainLabelFromLiteralString(&m->hostlabel, "mac-sleep-proxy");
  
      mDNS_SetFQDN(m);

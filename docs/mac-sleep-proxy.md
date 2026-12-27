@@ -16,7 +16,7 @@ The Ethernet port on the Pi and the Mac's Wi-Fi must share a trusted IPv4 LAN wi
      --from-literal=mac="$MAC_WIFI_MAC"
    ```
 
-4. Set the GitHub Actions repository variable `MAC_SLEEP_PROXY_ENABLED` to `true` and run **Home Automation CI CD** on `main`. The workflow builds the arm64 image on GitHub, then the self-hosted runner imports it into k3s on the `floor=eg` Pi before the Helm upgrade. The runner must run on that node and be able to run `sudo -n k3s ctr`. The proxy uses `eth0` by default; set `macSleepProxy.interface` for a different LAN interface.
+4. Set the GitHub Actions repository variable `MAC_SLEEP_PROXY_ENABLED` to `true` and run **Home Automation CI CD** on `main`. The workflow builds the arm64 image on GitHub, then the self-hosted runner imports it into k3s on the `floor=eg` Pi before the Helm upgrade. The runner must run on that node and be able to run `sudo -n k3s ctr`. The proxy uses `eth0` by default; set `macSleepProxy.interface` for a different LAN interface. Keep UDP port `62453` free on that interface; the proxy uses a fixed port so cached Bonjour records remain valid across restarts.
 
 ## Wake it from outside the house
 
@@ -31,4 +31,4 @@ The first command requires access to `pods/exec`; the proxy accepts it only from
 
 Let the Mac sleep while plugged in, then run the commands. If the proxy says `No active Sleep Proxy lease` and the Mac is asleep, it did not delegate to this proxy or its lease was lost (for example, after a pod restart). Test again after waking the Mac locally. An initial SSH connection may time out during wake; try it again. A network wake can start SSH without turning the display on or unlocking the Mac.
 
-On the Mac, `dns-sd -B _sleep-proxy._udp local` should list `Pi Sleep Proxy` before sleep. On the Pi, `kubectl -n default logs deploy/mac-sleep-proxy` should show `Accepted Sleep Proxy registration` after the Mac sleeps and `Sent unicast Wi-Fi wake frame` after a wake request. Seeing the latter proves the frame was sent, not that the AP delivered it or that the Mac woke. Check with SSH and `pmset -g log` after waking. Battery operation, a closed lid, and long sleep should be tested separately; a shut-down Mac or one that has left Wi-Fi cannot be woken this way.
+On the Mac, `dns-sd -B _sleep-proxy._udp local` should list `Pi Wi-Fi Sleep Proxy` before sleep. On the Pi, `kubectl -n default logs deploy/mac-sleep-proxy` should show `Accepted Sleep Proxy registration` after the Mac sleeps and `Sent unicast Wi-Fi wake frame` after a wake request. Seeing the latter proves the frame was sent, not that the AP delivered it or that the Mac woke. Check with SSH and `pmset -g log` after waking. Battery operation, a closed lid, and long sleep should be tested separately; a shut-down Mac or one that has left Wi-Fi cannot be woken this way.
