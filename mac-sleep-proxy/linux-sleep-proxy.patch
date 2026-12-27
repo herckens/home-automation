@@ -262,3 +262,11 @@
 +            LogMsg("Accepted Sleep Proxy registration");
              mDNS_SetupResourceRecord(&opt, mDNSNULL, mDNSInterface_Any, kDNSType_OPT, kStandardTTL, kDNSRecordTypeKnownUnique, AuthRecordAny, mDNSNULL, mDNSNULL);
              opt.resrec.rrclass    = NormalMaxDNSMessageData;
+@@ -13875,5 +13916,6 @@
+     {
+         addrAR = &set->RR_A;
+-        ptrAR  = &set->RR_PTR;
++        // Leave reverse DNS for the Pi's address to its main mDNS responder.
++        ptrAR  = mDNSNULL;
+     }
+     if (addrAR->resrec.RecordType != kDNSRecordTypeUnregistered) return;
