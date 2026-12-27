@@ -77,3 +77,20 @@ spec:
   tls:
   - hosts:
     - homeassistant
+{{- if and .Values.macSleepProxy.enabled .Values.macSleepProxy.webhook.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mac-sleep-proxy-tailscale
+spec:
+  ingressClassName: tailscale
+  defaultBackend:
+    service:
+      name: mac-sleep-proxy
+      port:
+        name: webhook
+  tls:
+  - hosts:
+    - mac-sleep-proxy
+{{- end }}

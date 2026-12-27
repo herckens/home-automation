@@ -50,6 +50,8 @@ macSleepProxy:
   interface: eth0
   image:
     tag: ""
+  webhook:
+    enabled: false
 hermes:
   image:
     # https://hub.docker.com/r/nousresearch/hermes-agent/tags

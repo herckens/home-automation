@@ -31,6 +31,14 @@ spec:
         - name: mac-sleep-proxy
           image: localhost/mac-sleep-proxy:{{ required "macSleepProxy.image.tag is required" .Values.macSleepProxy.image.tag }}
           imagePullPolicy: Never
+          {{- if .Values.macSleepProxy.webhook.enabled }}
+          ports:
+            - name: webhook
+              containerPort: 62454
+          readinessProbe:
+            tcpSocket:
+              port: webhook
+          {{- end }}
           env:
             - name: SLEEP_PROXY_INTERFACE
               value: {{ .Values.macSleepProxy.interface | quote }}
@@ -44,6 +52,13 @@ spec:
                 secretKeyRef:
                   name: mac-sleep-proxy-client
                   key: mac
+            {{- if .Values.macSleepProxy.webhook.enabled }}
+            - name: SLEEP_PROXY_WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mac-sleep-proxy-webhook
+                  key: token
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

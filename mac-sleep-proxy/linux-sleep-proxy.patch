@@ -25,7 +25,7 @@
      ParseCmdLineArgs(argc, argv);
  
      // Enable mDNSResponder logging by default.
-@@ -206,38 +207,15 @@
+@@ -206,38 +207,16 @@
                      mDNS_StatusCallback, mDNS_Init_NoInitCallbackContext);
  
      if (mStatus_NoError == err)
@@ -64,6 +64,7 @@
 -    if (mStatus_NoError == err)
 -        err = MainLoop(&mDNSStorage);
 +    err = MainLoop(&mDNSStorage);
++    LinuxSleepProxyStopWebhook();
  
      LogMsg("%s stopping", mDNSResponderVersionString);
  
@@ -71,7 +72,7 @@
 -
 -    if (udsserver_exit() < 0)
 -        LogMsg("ExitCallback: udsserver_exit failed");
-@@ -246,4 +224,4 @@
+@@ -246,4 +225,4 @@
      printf("mDNSResponder exiting normally with %d\n", err);
   #endif
  
@@ -209,7 +210,7 @@
 +        {
 +            mDNSEthAddr owner = rr->WakeUp.HMAC;
 +            ScheduleWakeup(m, rr->resrec.InterfaceID, &owner);
-+            LogMsg("Wake requested by node administrator");
++            LogMsg("Wake requested explicitly");
 +            scheduled = mDNStrue;
 +            break;
 +        }

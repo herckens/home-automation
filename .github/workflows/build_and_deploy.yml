@@ -36,6 +36,7 @@ jobs:
     needs: build_mac_sleep_proxy
     env:
       MAC_SLEEP_PROXY_ENABLED: ${{ vars.MAC_SLEEP_PROXY_ENABLED == 'true' }}
+      MAC_SLEEP_PROXY_WEBHOOK_ENABLED: ${{ vars.MAC_SLEEP_PROXY_WEBHOOK_ENABLED == 'true' }}
     steps:
     - uses: actions/checkout@v4
 
@@ -82,6 +83,7 @@ jobs:
           --set unifi.mongoPassword=${{ secrets.UNIFI_MONGO_PASSWORD }} \
           --set unifi.mongoRootPassword=${{ secrets.UNIFI_MONGO_ROOT_PASSWORD }} \
           --set macSleepProxy.enabled="${MAC_SLEEP_PROXY_ENABLED}" \
+          --set macSleepProxy.webhook.enabled="${MAC_SLEEP_PROXY_WEBHOOK_ENABLED}" \
           --set-string macSleepProxy.image.tag="${GITHUB_SHA}" \
           --set cloudflare.enabled=true \
           --set cloudflare.secretName=cloudflare-ddns \

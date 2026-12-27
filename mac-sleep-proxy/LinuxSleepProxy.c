@@ -18,6 +18,8 @@ static const struct sockaddr_un wakeSocket = { .sun_family = AF_UNIX, .sun_path 
 static const socklen_t wakeSocketLength = offsetof(struct sockaddr_un, sun_path) + sizeof(WAKE_SOCKET_NAME) - 1;
 enum { WakeScheduled, NoActiveLease, WakeAccessDenied };
 
+#include "LinuxSleepWebhook.c"
+
 mDNSBool LinuxSleepProxyAllowsIP(mDNSv4Addr address)
 {
     return mDNSSameIPv4Address(address, proxyClientIP);
@@ -232,6 +234,9 @@ mStatus LinuxSleepProxyStart(mDNS *m)
         LogMsg("Dropping startup privileges: %s", strerror(errno));
         return mStatus_UnknownErr;
     }
+    result = LinuxSleepWebhookStart(m, addr);
+    if (result != mStatus_NoError) return result;
+
     mDNS_Lock(m);
     mDNSCoreBeSleepProxyServer_internal(m, 70, 80, 90, 99, 0);
     mDNS_Unlock(m);

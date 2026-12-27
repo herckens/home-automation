@@ -1,0 +1,13 @@
+{{- if and .Values.macSleepProxy.enabled .Values.macSleepProxy.webhook.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: mac-sleep-proxy
+spec:
+  selector:
+    app: mac-sleep-proxy
+  ports:
+    - name: webhook
+      port: 62454
+      targetPort: webhook
+{{- end }}
