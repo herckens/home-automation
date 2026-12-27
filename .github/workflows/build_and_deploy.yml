@@ -5,11 +5,49 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: home-automation-deploy
+
 jobs:
+  build_mac_sleep_proxy:
+    runs-on: ubuntu-24.04-arm
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        persist-credentials: false
+    - name: Build arm64 Sleep Proxy image
+      run: |
+        image="localhost/mac-sleep-proxy:${GITHUB_SHA}"
+        docker buildx build --platform linux/arm64 --load --tag "$image" mac-sleep-proxy
+        docker save --output "${RUNNER_TEMP}/mac-sleep-proxy.tar" "$image"
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: mac-sleep-proxy-arm64
+        path: ${{ runner.temp }}/mac-sleep-proxy.tar
+        if-no-files-found: error
+        retention-days: 3
+
   deploy_raspi:
-    runs-on: self-hosted
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, ARM64]
+    needs: build_mac_sleep_proxy
+    env:
+      MAC_SLEEP_PROXY_ENABLED: ${{ vars.MAC_SLEEP_PROXY_ENABLED == 'true' }}
     steps:
     - uses: actions/checkout@v4
+
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      if: env.MAC_SLEEP_PROXY_ENABLED == 'true'
+      with:
+        name: mac-sleep-proxy-arm64
+        path: ${{ runner.temp }}
+
+    - name: Import Sleep Proxy into the Pi's k3s image store
+      if: env.MAC_SLEEP_PROXY_ENABLED == 'true'
+      run: sudo -n k3s ctr --namespace k8s.io images import "${RUNNER_TEMP}/mac-sleep-proxy.tar"
 
     - name: Tailscale Operator Release
       # For Helm chart versions, check: https://pkgs.tailscale.com/helmcharts/index.yaml
@@ -43,6 +81,8 @@ jobs:
           --set esphome.password=${{ secrets.ESPHOME_PASSWORD }} \
           --set unifi.mongoPassword=${{ secrets.UNIFI_MONGO_PASSWORD }} \
           --set unifi.mongoRootPassword=${{ secrets.UNIFI_MONGO_ROOT_PASSWORD }} \
+          --set macSleepProxy.enabled="${MAC_SLEEP_PROXY_ENABLED}" \
+          --set-string macSleepProxy.image.tag="${GITHUB_SHA}" \
           --set cloudflare.enabled=true \
           --set cloudflare.secretName=cloudflare-ddns \
           --set cloudflare.secretKey=apiToken \
@@ -58,3 +98,7 @@ jobs:
           --set hermes.dashboardUser=${{ secrets.HERMES_DASHBOARD_USER }} \
           --set hermes.dashboardPassword=${{ secrets.HERMES_DASHBOARD_PASSWORD }} \
           --set hermes.dashboardSecret=${{ secrets.HERMES_DASHBOARD_SECRET }}
+
+    - name: Check Sleep Proxy rollout
+      if: env.MAC_SLEEP_PROXY_ENABLED == 'true'
+      run: kubectl -n default rollout status deployment/mac-sleep-proxy --timeout=90s

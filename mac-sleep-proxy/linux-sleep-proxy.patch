@@ -1,0 +1,247 @@
+--- a/mDNSPosix/PosixDaemon.c
++++ b/mDNSPosix/PosixDaemon.c
+@@ -47,6 +47,7 @@
+ #include "mDNSEmbeddedAPI.h"
+ #include "mDNSPosix.h"
+ #include "mDNSUNP.h"        // For daemon()
++#include "LinuxSleepProxy.h"
+ #include "uds_daemon.h"
+ #include "PlatformCommon.h"
+ #include "SCCSVersioning.h"
+@@ -165,7 +166,6 @@
+         if (!gotData)
+         {
+             mDNSs32 nextTimerEvent = mDNS_Execute(m);
+-            nextTimerEvent = udsserver_idle(nextTimerEvent);
+             ticks = nextTimerEvent - mDNS_TimeNow(m);
+             if (ticks < 1) ticks = 1;
+         }
+@@ -194,7 +194,8 @@
+ int main(int argc, char **argv)
+ {
+     mStatus err;
+ 
++    if (argc == 2 && !strcmp(argv[1], "-wake")) return LinuxSleepProxyWake();
+     ParseCmdLineArgs(argc, argv);
+ 
+     // Enable mDNSResponder logging by default.
+@@ -206,38 +207,15 @@
+                     mDNS_StatusCallback, mDNS_Init_NoInitCallbackContext);
+ 
+     if (mStatus_NoError == err)
+-        err = udsserver_init(mDNSNULL, 0);
+-
+-    Reconfigure(&mDNSStorage);
+-
+-    // Now that we're finished with anything privileged, switch over to running as "nobody"
+-    if (mStatus_NoError == err)
+-    {
+-        const struct passwd *pw = getpwnam("nobody");
+-        if (pw != NULL)
+-        {
+-            if (setgid(pw->pw_gid) < 0)
+-            {
+-                LogRedact(MDNS_LOG_CATEGORY_DEFAULT, MDNS_LOG_ERROR,
+-                          "WARNING: mdnsd continuing as group root because setgid to \"nobody\" failed with " PUB_S, strerror(errno));
+-            }
+-            if (setuid(pw->pw_uid) < 0)
+-            {
+-                LogMsg("WARNING: mdnsd continuing as root because setuid to \"nobody\" failed with %s", strerror(errno));
+-            }
+-        }
+-        else
+-        {
+-            LogMsg("WARNING: mdnsd continuing as root because user \"nobody\" does not exist");
+-        }
+-    }
++        err = LinuxSleepProxyStart(&mDNSStorage);
++    if (mStatus_NoError != err)
++    {
++        LogMsg("Sleep Proxy startup failed (%d)", err);
++        return EXIT_FAILURE;
++    }
+ 
+-    if (mStatus_NoError == err)
+-        err = MainLoop(&mDNSStorage);
++    err = MainLoop(&mDNSStorage);
+ 
+     LogMsg("%s stopping", mDNSResponderVersionString);
+ 
+     mDNS_Close(&mDNSStorage);
+-
+-    if (udsserver_exit() < 0)
+-        LogMsg("ExitCallback: udsserver_exit failed");
+@@ -246,4 +224,4 @@
+     printf("mDNSResponder exiting normally with %d\n", err);
+  #endif
+ 
+-    return err;
++    return err == EINTR ? EXIT_SUCCESS : EXIT_FAILURE;
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -61,6 +61,7 @@
+ 
+ #include "mDNSUNP.h"
+ #include "GenLinkedList.h"
++#include "LinuxSleepProxy.h"
+ #include "mdns_strict.h"
+ 
+ // ***************************************************************************
+@@ -431,8 +432,15 @@
+     fromLen = sizeof(from);
+     flags   = 0;
+     packetLen = recvfrom_flags(skt, &packet, sizeof(packet), &flags, (struct sockaddr *) &from, &fromLen, &packetInfo, &ttl);
++    if (packetLen < (ssize_t)sizeof(DNSMessageHeader) || (flags & MSG_TRUNC)) return;
+ 
+     if (packetLen >= 0)
+     {
+         SockAddrTomDNSAddr((struct sockaddr*)&from, &senderAddr, &senderPort);
+         SockAddrTomDNSAddr((struct sockaddr*)&packetInfo.ipi_addr, &destAddr, &destPort);
++        if (sock && sock == m->SPSSocket)
++        {
++            intf = SearchForInterfaceByIndex(m, packetInfo.ipi_ifindex);
++            if (!intf || senderAddr.type != mDNSAddrType_IPv4 || !LinuxSleepProxyAllowsIP(senderAddr.ip.v4))
++                return;
++        }
+@@ -886,11 +894,6 @@
+     (void)InterfaceID;          // Unused
+ }
+ 
+-mDNSexport void mDNSPlatformSendRawPacket(const void *const msg, const mDNSu8 *const end, mDNSInterfaceID InterfaceID)
+-{
+-    (void)msg;          // Unused
+-    (void)end;          // Unused
+-    (void)InterfaceID;          // Unused
+-}
++#include "LinuxSleepProxy.c"
+ 
+ mDNSexport void mDNSPlatformSetLocalAddressCacheEntry(const mDNSAddr *const tpa, const mDNSEthAddr *const tha, mDNSInterfaceID InterfaceID)
+@@ -1487,5 +1490,7 @@
+     int err            = 0;
+-    struct ifaddrs *intfList;
++    struct ifaddrs *intfList = NULL;
+     struct ifaddrs *firstLoopback = NULL;
+     int firstLoopbackIndex = 0;
++    const char *lan = getenv("SLEEP_PROXY_INTERFACE");
++    if (!lan || !*lan) return EINVAL;
+ 
+@@ -1503,6 +1508,12 @@
+         struct ifaddrs *i = intfList;
+         while (i)
+         {
++            if (strcmp(i->ifa_name, lan) || !i->ifa_addr || i->ifa_addr->sa_family != AF_INET)
++            {
++                i = i->ifa_next;
++                continue;
++            }
++
+             if (     i->ifa_addr != NULL &&
+                      ((i->ifa_addr->sa_family == AF_INET)
+ #if HAVE_IPV6
+@@ -1729,3 +1740,4 @@
+-            MarkInterfaceMask(&result, pIfInfo->ifi_index);
++            if (SearchForInterfaceByIndex(m, pIfInfo->ifi_index))
++                MarkInterfaceMask(&result, pIfInfo->ifi_index);
+         }
+         else if (pNLMsg->nlmsg_type == RTM_NEWADDR || pNLMsg->nlmsg_type == RTM_DELADDR)
+@@ -1736,4 +1748,10 @@
+             mDNSAddr addr = { mDNSAddrType_None };
+             mDNSBool ignore = mDNSfalse;
+ 
++            if (pIfAddr->ifa_family != AF_INET || !SearchForInterfaceByIndex(m, pIfAddr->ifa_index))
++            {
++                pNLMsg = NLMSG_NEXT(pNLMsg, len);
++                continue;
++            }
++
+             debugf("ifaddrmsg family=%d, prefixlen=%d, flags=0x%x, scope=%d, index=%d",
+@@ -1882,8 +1897,8 @@
+-    // Currently we rebuild the entire interface list whenever any interface change is
+-    // detected. If this ever proves to be a performance issue in a multi-homed
+-    // configuration, more care should be paid to changedInterfaces.
+     if (changedInterfaces)
+-        mDNSPlatformPosixRefreshInterfaceList(pChgRec->mDNS);
++    {
++        LogMsg("LAN interface changed; restarting to bind fresh sockets");
++        exit(EXIT_FAILURE);
++    }
+ }
+ 
+ // Register with either a Routing Socket or RtNetLink to listen for interface changes.
+--- a/mDNSCore/mDNS.c
++++ b/mDNSCore/mDNS.c
+@@ -26,3 +26,4 @@
+ #include "DNSCommon.h"                  // Defines general DNS utility routines
+ #include "uDNS.h"                       // Defines entry points into unicast-specific routines
++#include "LinuxSleepProxy.h"
+ 
+@@ -10745,5 +10746,26 @@
+     ScheduleWakeupForList(m, InterfaceID, e, m->DuplicateRecords);
+     ScheduleWakeupForList(m, InterfaceID, e, m->ResourceRecords);
+ }
+ 
++mDNSBool LinuxSleepProxyScheduleWake(mDNS *m)
++{
++    mDNSBool scheduled = mDNSfalse;
++    mDNS_Lock(m);
++    for (AuthRecord *rr = m->ResourceRecords; rr; rr = rr->next)
++    {
++        if (rr->AddressProxy.type == mDNSAddrType_IPv4 &&
++            rr->resrec.RecordType != kDNSRecordTypeDeregistering &&
++            rr->TimeExpire - m->timenow > 0)
++        {
++            mDNSEthAddr owner = rr->WakeUp.HMAC;
++            ScheduleWakeup(m, rr->resrec.InterfaceID, &owner);
++            LogMsg("Wake requested by node administrator");
++            scheduled = mDNStrue;
++            break;
++        }
++    }
++    mDNS_Unlock(m);
++    return scheduled;
++}
++
+ mDNSlocal void SPSRecordCallback(mDNS *const m, AuthRecord *const ar, mStatus result)
+@@ -11281,5 +11303,10 @@
+                    !updatelease ? " No lease" : "", !owner.HMAC.l[0] ? " No owner" : "");
+         }
+         m->omsg.h.flags.b[1] |= kDNSFlag1_RC_FormErr;
+     }
++    else if (!LinuxSleepProxyAllowsMAC(&owner.IMAC))
++    {
++        LogMsg("Refusing Sleep Proxy registration: unexpected Wi-Fi MAC");
++        m->omsg.h.flags.b[1] |= kDNSFlag1_RC_Refused;
++    }
+     else if (m->ProxyRecords + msg->h.mDNS_numUpdates > MAX_PROXY_RECORDS)
+@@ -11298,4 +11325,3 @@
+-        LogSPS("Received Update for H-MAC %.6a I-MAC %.6a Password %.6a seq %d", &owner.HMAC, &owner.IMAC, &owner.password, owner.seq);
+ 
+         if (updatelease > 24 * 60 * 60)
+             updatelease = 24 * 60 * 60;
+@@ -11314,6 +11340,20 @@
+             ptr = GetLargeResourceRecord(m, msg, ptr, end, InterfaceID, kDNSRecordTypePacketAuth, &m->rec);
+             if (ptr && m->rec.r.resrec.RecordType != kDNSRecordTypePacketNegative)
+             {
++                const ResourceRecord *record = &m->rec.r.resrec;
++                mDNSAddr reverse = { mDNSAddrType_None };
++                mDNSs32 type = record->rrtype == kDNSType_PTR ? ReverseMapDomainType(record->name) : mDNSAddrType_None;
++                if ((record->rrtype == kDNSType_A && !LinuxSleepProxyAllowsIP(record->rdata->u.ipv4)) ||
++                    (record->rrtype == kDNSType_PTR && type == mDNSAddrType_IPv4 &&
++                        (GetIPv4FromName(&reverse, record->name) || !LinuxSleepProxyAllowsIP(reverse.ip.v4))) ||
++                    (record->rrtype == kDNSType_PTR && type == mDNSAddrType_IPv6) ||
++                    (record->rrtype != kDNSType_A && record->rrtype != kDNSType_PTR &&
++                        record->rrtype != kDNSType_SRV && record->rrtype != kDNSType_TXT) ||
++                    mDNS_KeepaliveRecord(record))
++                {
++                    mDNSCoreResetRecord(m);
++                    continue;
++                }
+                 mDNSu16 RDLengthMem = GetRDLengthMem(&m->rec.r.resrec);
+                 AuthRecord *ar = (AuthRecord *) mDNSPlatformMemAllocateClear(sizeof(AuthRecord) - sizeof(RDataBody) + RDLengthMem);
+                 if (!ar)
+@@ -11370,4 +11410,5 @@
+         else
+         {
++            LogMsg("Accepted Sleep Proxy registration");
+             mDNS_SetupResourceRecord(&opt, mDNSNULL, mDNSInterface_Any, kDNSType_OPT, kStandardTTL, kDNSRecordTypeKnownUnique, AuthRecordAny, mDNSNULL, mDNSNULL);
+             opt.resrec.rrclass    = NormalMaxDNSMessageData;

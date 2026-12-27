@@ -1,0 +1,53 @@
+{{- if .Values.macSleepProxy.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mac-sleep-proxy
+  labels:
+    app: mac-sleep-proxy
+spec:
+  replicas: 1
+  minReadySeconds: 5
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mac-sleep-proxy
+  template:
+    metadata:
+      labels:
+        app: mac-sleep-proxy
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      nodeSelector:
+        floor: eg
+        kubernetes.io/arch: arm64
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mac-sleep-proxy
+          image: localhost/mac-sleep-proxy:{{ required "macSleepProxy.image.tag is required" .Values.macSleepProxy.image.tag }}
+          imagePullPolicy: Never
+          env:
+            - name: SLEEP_PROXY_INTERFACE
+              value: {{ .Values.macSleepProxy.interface | quote }}
+            - name: SLEEP_PROXY_CLIENT_IPV4
+              valueFrom:
+                secretKeyRef:
+                  name: mac-sleep-proxy-client
+                  key: ipv4
+            - name: SLEEP_PROXY_CLIENT_MAC
+              valueFrom:
+                secretKeyRef:
+                  name: mac-sleep-proxy-client
+                  key: mac
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_RAW", "SETGID", "SETUID"]
+{{- end }}
