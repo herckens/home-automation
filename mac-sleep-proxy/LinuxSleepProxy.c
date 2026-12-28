@@ -4,11 +4,14 @@
 #include <net/ethernet.h>
 #include <netpacket/packet.h>
 #include <stddef.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include "LinuxSleepProxy.h"
 
-enum { WakeEtherType = 0x0842 };
+enum { WakeEtherType = 0x0842, DirectWakeRetries = 2 };
 static int proxyPacketFD = -1;
+static int wakeTimerFD = -1;
+static unsigned int wakeRetries;
 static mDNSv4Addr proxyClientIP;
 static mDNSEthAddr proxyClientMAC;
 
@@ -16,8 +19,9 @@ static mDNSEthAddr proxyClientMAC;
 #define WAKE_SOCKET_NAME "\0mac-sleep-proxy-v1"
 static const struct sockaddr_un wakeSocket = { .sun_family = AF_UNIX, .sun_path = WAKE_SOCKET_NAME };
 static const socklen_t wakeSocketLength = offsetof(struct sockaddr_un, sun_path) + sizeof(WAKE_SOCKET_NAME) - 1;
-enum { WakeScheduled, NoActiveLease, WakeAccessDenied };
+enum { WakeScheduled, WakeSent, WakeAccessDenied, WakeSendFailed };
 
+static uint8_t LinuxSleepProxyRequestWake(mDNS *m);
 #include "LinuxSleepWebhook.c"
 
 mDNSBool LinuxSleepProxyAllowsIP(mDNSv4Addr address)
@@ -42,7 +46,7 @@ static void LinuxSleepProxyHandleWake(int fd, void *context)
     socklen_t len = sizeof(peer);
     uint8_t status = WakeAccessDenied;
     if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.uid == 0)
-        status = LinuxSleepProxyScheduleWake(context) ? WakeScheduled : NoActiveLease;
+        status = LinuxSleepProxyRequestWake(context);
     if (send(client, &status, sizeof(status), MSG_NOSIGNAL) < 0)
         LogMsg("Replying to local wake request: %s", strerror(errno));
     close(client);
@@ -65,12 +69,14 @@ int LinuxSleepProxyWake(void)
         return EXIT_FAILURE;
     }
     close(fd);
-    if (status == WakeScheduled)
+    switch (status)
     {
-        puts("Wi-Fi wake scheduled");
-        return EXIT_SUCCESS;
+        case WakeScheduled: puts("Wi-Fi wake scheduled"); return EXIT_SUCCESS;
+        case WakeSent: puts("Wi-Fi wake frame sent"); return EXIT_SUCCESS;
+        case WakeAccessDenied: fprintf(stderr, "Wake requires node root\n"); break;
+        case WakeSendFailed: fprintf(stderr, "Sending Wi-Fi wake frame failed\n"); break;
+        default: fprintf(stderr, "Unexpected reply from the local Sleep Proxy\n"); break;
     }
-    fprintf(stderr, "%s\n", status == NoActiveLease ? "No active Sleep Proxy lease" : "Wake requires node root");
     return EXIT_FAILURE;
 }
 
@@ -95,11 +101,13 @@ static void LinuxSleepProxyReadPacket(int fd, void *context)
         mDNSCoreReceiveRawPacket(m, frame, frame + size, intf->coreIntf.InterfaceID);
 }
 
-void mDNSPlatformSendRawPacket(const void *msg, const mDNSu8 *end, mDNSInterfaceID interfaceID)
+static mDNSBool LinuxSleepProxySendPacket(const uint8_t *frame, size_t size, const PosixNetworkInterface *intf)
 {
-    const PosixNetworkInterface *intf = (const PosixNetworkInterface *)interfaceID;
-    const uint8_t *frame = msg;
-    if (proxyPacketFD < 0 || !intf || end - frame < ETH_HLEN) return;
+    if (proxyPacketFD < 0 || !intf || size < ETH_HLEN)
+    {
+        LogMsg("Cannot send LAN packet without a bound interface and a complete Ethernet header");
+        return mDNSfalse;
+    }
 
     // Darwin's BPF fills in the source MAC; Linux AF_PACKET does not.
     uint8_t header[ETH_HLEN];
@@ -107,7 +115,7 @@ void mDNSPlatformSendRawPacket(const void *msg, const mDNSu8 *end, mDNSInterface
     memcpy(header + ETH_ALEN, intf->coreIntf.MAC.b, ETH_ALEN);
     struct iovec iov[] = {
         { header, sizeof(header) },
-        { (void *)(frame + ETH_HLEN), (size_t)(end - frame - ETH_HLEN) },
+        { (void *)(frame + ETH_HLEN), size - ETH_HLEN },
     };
     struct sockaddr_ll dst = {
         .sll_family = AF_PACKET, .sll_ifindex = intf->index, .sll_halen = ETH_ALEN,
@@ -115,10 +123,65 @@ void mDNSPlatformSendRawPacket(const void *msg, const mDNSu8 *end, mDNSInterface
     memcpy(dst.sll_addr, header, ETH_ALEN);
     memcpy(&dst.sll_protocol, header + 2 * ETH_ALEN, sizeof(dst.sll_protocol));
     struct msghdr packet = { .msg_name = &dst, .msg_namelen = sizeof(dst), .msg_iov = iov, .msg_iovlen = 2 };
-    if (sendmsg(proxyPacketFD, &packet, 0) < 0)
-        LogMsg("Sending LAN packet on %s: %s", intf->intfName, strerror(errno));
-    else if (dst.sll_protocol == htons(WakeEtherType) && !(header[0] & 1))
+    ssize_t sent = sendmsg(proxyPacketFD, &packet, 0);
+    if (sent != (ssize_t)size)
+    {
+        LogMsg("Sending LAN packet on %s: %s", intf->intfName, sent < 0 ? strerror(errno) : "short write");
+        return mDNSfalse;
+    }
+    if (dst.sll_protocol == htons(WakeEtherType) && !(header[0] & 1))
         LogMsg("Sent unicast Wi-Fi wake frame on %s", intf->intfName);
+    return mDNStrue;
+}
+
+void mDNSPlatformSendRawPacket(const void *msg, const mDNSu8 *end, mDNSInterfaceID interfaceID)
+{
+    const uint8_t *frame = msg;
+    if (end - frame >= ETH_HLEN) LinuxSleepProxySendPacket(frame, end - frame, (const PosixNetworkInterface *)interfaceID);
+}
+
+static mDNSBool LinuxSleepProxySendDirectWake(mDNS *m)
+{
+    uint8_t frame[ETH_HLEN + ETH_ALEN + 16 * ETH_ALEN] = { 0 };
+    const uint16_t etherType = htons(WakeEtherType);
+    memcpy(frame, proxyClientMAC.b, ETH_ALEN);
+    memcpy(frame + 2 * ETH_ALEN, &etherType, sizeof(etherType));
+    memset(frame + ETH_HLEN, 0xFF, ETH_ALEN);
+    for (size_t offset = ETH_HLEN + ETH_ALEN; offset < sizeof(frame); offset += ETH_ALEN)
+        memcpy(frame + offset, proxyClientMAC.b, ETH_ALEN);
+    return LinuxSleepProxySendPacket(frame, sizeof(frame), (const PosixNetworkInterface *)m->HostInterfaces);
+}
+
+static void LinuxSleepProxyArmWakeTimer(void)
+{
+    const struct itimerspec delay = { .it_value = { .tv_nsec = 300000000L } };
+    if (timerfd_settime(wakeTimerFD, 0, &delay, NULL) < 0)
+    {
+        LogMsg("Scheduling Wi-Fi wake retry: %s", strerror(errno));
+        wakeRetries = 0;
+    }
+}
+
+static void LinuxSleepProxyRetryWake(int fd, void *context)
+{
+    uint64_t expirations;
+    if (read(fd, &expirations, sizeof(expirations)) != sizeof(expirations))
+    {
+        if (errno != EAGAIN && errno != EINTR) LogMsg("Reading Wi-Fi wake timer: %s", strerror(errno));
+        return;
+    }
+    if (!wakeRetries) return;
+    LinuxSleepProxySendDirectWake(context);
+    if (--wakeRetries) LinuxSleepProxyArmWakeTimer();
+}
+
+static uint8_t LinuxSleepProxyRequestWake(mDNS *m)
+{
+    if (LinuxSleepProxyScheduleWake(m)) return WakeScheduled;
+    if (!LinuxSleepProxySendDirectWake(m)) return WakeSendFailed;
+    wakeRetries = DirectWakeRetries;
+    LinuxSleepProxyArmWakeTimer();
+    return WakeSent;
 }
 
 static int LinuxSleepProxyOpenPacketSocket(int ifindex)
@@ -199,6 +262,15 @@ mStatus LinuxSleepProxyStart(mDNS *m)
         return mStatus_UnknownErr;
     }
     mStatus result = mDNSPosixAddFDToEventLoop(proxyPacketFD, LinuxSleepProxyReadPacket, m);
+    if (result != mStatus_NoError) return result;
+
+    wakeTimerFD = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    if (wakeTimerFD < 0)
+    {
+        LogMsg("Opening Wi-Fi wake timer: %s", strerror(errno));
+        return mStatus_UnknownErr;
+    }
+    result = mDNSPosixAddFDToEventLoop(wakeTimerFD, LinuxSleepProxyRetryWake, m);
     if (result != mStatus_NoError) return result;
 
     // Keep cached Bonjour SRV records usable across pod restarts.

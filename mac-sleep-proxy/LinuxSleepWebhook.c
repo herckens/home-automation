@@ -18,11 +18,11 @@ struct WebhookWake
     uint32_t status;
 };
 
-static void LinuxSleepWebhookSchedule(int fd, void *context)
+static void LinuxSleepWebhookDispatch(int fd, void *context)
 {
     struct WebhookWake wake;
     if (recv(fd, &wake, sizeof(wake), MSG_DONTWAIT) != sizeof(wake)) return;
-    wake.status = LinuxSleepProxyScheduleWake(context) ? WakeScheduled : NoActiveLease;
+    wake.status = LinuxSleepProxyRequestWake(context);
     if (send(fd, &wake, sizeof(wake), MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof(wake))
         LogMsg("Replying to webhook worker: %s", strerror(errno));
 }
@@ -94,7 +94,8 @@ static void LinuxSleepWebhookHandle(struct evhttp_request *request, void *contex
         switch (LinuxSleepWebhookRequestWake())
         {
             case WakeScheduled: code = 202; body = "{\"status\":\"wake_scheduled\"}\n"; break;
-            case NoActiveLease: code = 409; body = "{\"status\":\"no_active_lease\"}\n"; break;
+            case WakeSent: code = 202; body = "{\"status\":\"wake_sent\"}\n"; break;
+            case WakeSendFailed: code = 503; body = "{\"status\":\"wake_send_failed\"}\n"; break;
             default: code = 503; body = "{\"status\":\"scheduler_unavailable\"}\n"; break;
         }
     }
@@ -143,7 +144,7 @@ static mStatus LinuxSleepWebhookStart(mDNS *m, mDNSv4Addr addr)
         LogMsg("Preparing wake webhook: %s", strerror(errno));
         return mStatus_UnknownErr;
     }
-    mStatus result = mDNSPosixAddFDToEventLoop(webhookChannel[0], LinuxSleepWebhookSchedule, m);
+    mStatus result = mDNSPosixAddFDToEventLoop(webhookChannel[0], LinuxSleepWebhookDispatch, m);
     if (result != mStatus_NoError) return result;
 
     if (evthread_use_pthreads() < 0 ||

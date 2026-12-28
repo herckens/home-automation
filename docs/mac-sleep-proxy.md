@@ -6,7 +6,7 @@ The Ethernet port on the Pi and the Mac's Wi-Fi must share a trusted IPv4 LAN wi
 
 ## Configure and deploy
 
-1. On the Mac, set **System Settings > Battery > Options > Wake for network access** to **Only on Power Adapter** (or **Always**, if offered), and plug it in for the first test. In **General > Sharing**, enable **Remote Login** for the intended account. Keep SSH behind the LAN/private VPN.
+1. On the Mac, set **System Settings > Battery > Options > Wake for network access** to **Only on Power Adapter** (or **Always**, if offered), and plug it in for the first test. Remote Login is not required for the Shortcut. If you also want SSH access, enable **Remote Login** for the intended account and keep it behind the LAN/private VPN.
 2. Set the home Wi-Fi network's **Private Wi-Fi Address** to **Fixed**, and reserve its IPv4 address in DHCP using the on-wire Wi-Fi MAC shown by the router. If you change either address, update the Secret and restart the proxy.
 3. Create the Secret in the k3s `default` namespace with those addresses:
 
@@ -39,7 +39,7 @@ The Ethernet port on the Pi and the Mac's Wi-Fi must share a trusted IPv4 LAN wi
 
 4. Connect the iPhone to Tailscale. In Shortcuts, add **Get Contents of URL** for `https://<hostname>/wake`. Set **Method** to **POST** and add the header **Authorization** with value `Bearer <token>`. Leave the request body empty (an empty JSON object also works). Do not put the token in the URL or share the Shortcut with its token embedded.
 
-A `202` with `wake_scheduled` means the proxy queued wake, not that the Mac is awake. `409` with `no_active_lease` means the proxy has no lease for the Mac; it may already be awake or may not have delegated before sleep. `401` means the token is missing or incorrect. Use the SSH connection below to confirm the Mac came online.
+A `202` with `wake_scheduled` means the proxy queued a wake using an active lease. With no lease, it sends a unicast wake frame to the configured Wi-Fi MAC and schedules two retries at 300 ms intervals; `202` with `wake_sent` confirms the first send. Neither response confirms that the Mac woke. `503` with `wake_send_failed` means the first frame could not be sent; `401` means the token is missing or incorrect.
 
 ## Wake it from outside the house
 
@@ -50,8 +50,8 @@ ssh "$PI_SSH_DESTINATION" 'kubectl -n default exec deploy/mac-sleep-proxy -- /ma
 ssh -o ConnectTimeout=20 -J "$PI_SSH_DESTINATION" "$MAC_USER@$MAC_WIFI_IPV4"
 ```
 
-The first command requires access to `pods/exec`; the proxy accepts it only from node root. It queues a wake using the Mac's active lease. Explicit wake avoids depending on the Pi receiving its own proxy ARP replies. A second machine on the same LAN can still wake the Mac by opening a registered service directly.
+The first command requires access to `pods/exec`; the proxy accepts it only from node root. Like the Shortcut, it prefers an active lease and otherwise sends a direct wake. Explicit wake avoids depending on the Pi receiving its own proxy ARP replies. A second machine on the same LAN can still try waking the Mac by opening a registered service directly.
 
-Let the Mac sleep while plugged in, then run the commands. If the proxy says `No active Sleep Proxy lease` and the Mac is asleep, it did not delegate to this proxy or its lease was lost (for example, after a pod restart). Test again after waking the Mac locally. An initial SSH connection may time out during wake; try it again. A network wake can start SSH without turning the display on or unlocking the Mac.
+Let the Mac sleep while plugged in, then run the commands. An initial SSH connection may time out during wake; try it again. A network wake can start SSH without turning the display on or unlocking the Mac, but may also be only a brief dark wake.
 
-On the Mac, `dns-sd -B _sleep-proxy._udp local` should list `Pi Wi-Fi Sleep Proxy` before sleep. On the Pi, `kubectl -n default logs deploy/mac-sleep-proxy` should show `Accepted Sleep Proxy registration` after the Mac sleeps and `Sent unicast Wi-Fi wake frame` after a wake request. Seeing the latter proves the frame was sent, not that the AP delivered it or that the Mac woke. Check with SSH and `pmset -g log` after waking. Battery operation, a closed lid, and long sleep should be tested separately; a shut-down Mac or one that has left Wi-Fi cannot be woken this way.
+On the Mac, `dns-sd -B _sleep-proxy._udp local` should list `Pi Wi-Fi Sleep Proxy` before sleep, but discovery does not mean the Mac will delegate. On the Pi, `kubectl -n default logs deploy/mac-sleep-proxy` shows `Accepted Sleep Proxy registration` if it receives a lease and `Sent unicast Wi-Fi wake frame` when it sends a frame. Check `pmset -g log` for a Wi-Fi dark wake, and check the service you need separately: a brief dark wake does not establish that an app such as T3 will reconnect or stay online. Battery operation, a closed lid, and long sleep should be tested separately; a shut-down Mac or one that has left Wi-Fi cannot be woken this way.
